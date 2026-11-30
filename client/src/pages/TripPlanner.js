@@ -33,6 +33,40 @@ import {
   FaSave,
 } from "react-icons/fa";
 
+
+const allowedActivityTypes = [
+  "attraction",
+  "restaurant",
+  "transport",
+  "accommodation",
+  "activity",
+];
+
+const normalizeActivityType = (type) => {
+  const normalized = String(type || "").toLowerCase();
+
+  if (allowedActivityTypes.includes(normalized)) {
+    return normalized;
+  }
+
+  // Map common AI-generated categories to supported schema values
+  const typeMapping = {
+    shopping: "activity",
+    sightseeing: "attraction",
+    food: "restaurant",
+    dining: "restaurant",
+    hotel: "accommodation",
+    flight: "transport",
+    train: "transport",
+    bus: "transport",
+    entertainment: "activity",
+    adventure: "activity",
+    cultural: "activity",
+  };
+
+  return typeMapping[normalized] || "activity";
+};
+
 const TripPlanner = () => {
   const { user, getRemainingAiRequests } = useAuth();
   const notifications = useNotifications();
@@ -45,6 +79,11 @@ const TripPlanner = () => {
   const [isGenerating, setIsGenerating] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [showDetailView, setShowDetailView] = useState(false);
+  const budgetRanges = {
+    budget: { min: 8000, max: 80000 },
+    "mid-range": { min: 80000, max: 240000 },
+    luxury: { min: 240000, max: 800000 },
+  };
 
   const { values, errors, handleChange, handleBlur, isValid, setValues } =
     useFormValidation(
@@ -112,23 +151,105 @@ const TripPlanner = () => {
   }, [editTrip, setValues]);
 
   const generateItinerary = useApiMutation(aiAPI.generateItinerary, {
-    onSuccess: (response) => {
-      console.log("API Response:", response);
-      console.log("Itinerary Data:", response.data);
-      // The actual itinerary is in response.data.data
-      const itinerary = response.data.data;
-      console.log("Actual Itinerary:", itinerary);
-      setGeneratedItinerary(itinerary);
-      setCurrentStep(4);
-      toast.success("Your AI-powered itinerary is ready!");
+
+    onSuccess: async (response) => {
+      try {
+        const generatedData = response.data.data;
+
+        console.log("Generated itinerary:", generatedData);
+
+        // Convert the generated destination into the schema format.
+        // For now, destination is "Japan", so country is Japan.
+
+        const destinationName = generatedData.destination;
+
+        // Normalize the generated activities FIRST
+        const normalizedDays = (generatedData.itinerary || []).map((day) => ({
+          ...day,
+          activities: (day.activities || []).map((activity) => ({
+            ...activity,
+            type: normalizeActivityType(activity.type),
+          })),
+        }));
+
+        // Now build the trip object
+        const tripData = {
+          title: `Trip to ${destinationName}`,
+          description:
+            generatedData.itinerary?.[0]?.title ||
+            `AI-generated ${generatedData.duration}-day trip to ${destinationName}`,
+
+          destination: {
+            city: destinationName,
+            country: destinationName,
+          },
+
+          preferences: {
+            duration: generatedData.duration,
+            budget: {
+              min: budgetRanges[values.budget]?.min ?? 40000,
+              max: budgetRanges[values.budget]?.max ?? 160000,
+              currency: "INR",
+            },
+            travelStyle: values.travelStyle || "budget",
+            groupSize: Number(values.travelers) || 1,
+            interests: values.interests || [],
+            accommodation: values.accommodationType || "hotel",
+            transport: values.transportation
+              ? [values.transportation]
+              : [],
+          },
+
+          itinerary: {
+            generatedBy: "AI",
+            generatedAt: new Date(),
+            days: normalizedDays,
+            totalCost: generatedData.totalEstimatedCost,
+            summary: generatedData.summary || "",
+          },
+
+          startDate: values.startDate,
+          endDate: values.endDate,
+          status: "upcoming",
+          recommendations: generatedData.recommendations || {},
+          notes: values.specialRequests || "",
+        };
+
+        console.log("Saving trip:", tripData);
+
+        // Save to MongoDB through the existing API
+        const saveResponse = await tripAPI.createTrip(tripData);
+
+        console.log("Saved trip:", saveResponse.data);
+
+        setGeneratedItinerary(generatedData);
+        setCurrentStep(4);
+
+        toast.success("Itinerary generated and trip saved successfully!");
+      } catch (error) {
+        console.error(
+          "Error generating or saving trip:",
+          error.response?.data || error
+        );
+
+        toast.error(
+          error.response?.data?.message ||
+          "Itinerary generated, but saving the trip failed."
+        );
+      }
     },
     onError: (error) => {
-      console.error("Full error:", error);
+      console.error("AI Generation Error:", {
+        status: error.response?.status,
+        message: error.response?.data?.message,
+        details: error.response?.data?.error,
+        fullResponse: error.response?.data,
+      });
+
       toast.error(
         error.response?.data?.message ||
-          "Failed to generate itinerary. Please try again."
+        "Failed to generate itinerary. Please try again."
       );
-      console.error("Generation error:", error);
     },
   });
 
@@ -301,7 +422,7 @@ const TripPlanner = () => {
       console.error("Error saving trip draft:", error);
       toast.error(
         error.response?.data?.message ||
-          "Failed to save trip draft. Please try again."
+        "Failed to save trip draft. Please try again."
       );
     } finally {
       setIsSavingDraft(false);
@@ -385,7 +506,7 @@ const TripPlanner = () => {
                   </h2>
                 </div>
                 <div className="text-right">
-                   {/* Optional: Add percentage or next step text implies progress */}
+                  {/* Optional: Add percentage or next step text implies progress */}
                 </div>
               </div>
               <div className="h-2 w-full bg-gray-100 dark:bg-gray-700 rounded-full overflow-hidden">
@@ -409,11 +530,10 @@ const TripPlanner = () => {
                   return (
                     <React.Fragment key={stepNumber}>
                       <motion.div
-                        className={`flex flex-col items-center justify-center px-3 py-3 rounded-2xl border-2 transition-all duration-300 text-center col-span-1 min-h-[80px] ${
-                          isActive || isCompleted
-                            ? "border-transparent bg-gradient-to-r from-blue-600 to-purple-600 text-white shadow-lg"
-                            : "border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-400"
-                        }`}
+                        className={`flex flex-col items-center justify-center px-3 py-3 rounded-2xl border-2 transition-all duration-300 text-center col-span-1 min-h-[80px] ${isActive || isCompleted
+                          ? "border-transparent bg-gradient-to-r from-blue-600 to-purple-600 text-white shadow-lg"
+                          : "border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-400"
+                          }`}
                       >
                         <div className="flex items-center justify-center mb-1">
                           {isCompleted ? (
@@ -425,22 +545,20 @@ const TripPlanner = () => {
                           )}
                         </div>
                         <span
-                          className={`text-xs font-semibold leading-tight ${
-                            isActive || isCompleted
-                              ? "text-white"
-                              : "text-gray-500 dark:text-gray-400"
-                          }`}
+                          className={`text-xs font-semibold leading-tight ${isActive || isCompleted
+                            ? "text-white"
+                            : "text-gray-500 dark:text-gray-400"
+                            }`}
                         >
                           {title}
                         </span>
                       </motion.div>
                       {index < stepTitles.length - 1 && (
                         <div
-                          className={`h-1 mx-2 rounded-full transition-all duration-300 col-span-1 ${
-                            isCompleted
-                              ? "bg-gradient-to-r from-blue-600 to-purple-600"
-                              : "bg-gray-300 dark:bg-gray-600"
-                          }`}
+                          className={`h-1 mx-2 rounded-full transition-all duration-300 col-span-1 ${isCompleted
+                            ? "bg-gradient-to-r from-blue-600 to-purple-600"
+                            : "bg-gray-300 dark:bg-gray-600"
+                            }`}
                         />
                       )}
                     </React.Fragment>
@@ -461,390 +579,385 @@ const TripPlanner = () => {
           <Card className="p-2 md:p-8 bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm border-0 shadow-xl rounded-xl md:rounded-2xl">
             {/* Step 1: Destination & Dates */}
             {currentStep === 1 && (
-            <motion.div
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              className="space-y-6"
-            >
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <Input
-                  name="destination"
-                  label="Where do you want to go?"
-                  placeholder="e.g., Tokyo, Japan"
-                  icon={FaMapMarkedAlt}
-                  value={values.destination}
-                  onChange={handleChange}
-                  onBlur={handleBlur}
-                  error={errors.destination}
-                  required
-                />
+              <motion.div
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                className="space-y-6"
+              >
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <Input
+                    name="destination"
+                    label="Where do you want to go?"
+                    placeholder="e.g., Tokyo, Japan"
+                    icon={FaMapMarkedAlt}
+                    value={values.destination}
+                    onChange={handleChange}
+                    onBlur={handleBlur}
+                    error={errors.destination}
+                    required
+                  />
 
-                <Input
-                  name="travelers"
-                  type="number"
-                  min="1"
-                  max="20"
-                  label="Number of travelers"
-                  icon={FaUsers}
-                  value={values.travelers}
-                  onChange={handleChange}
-                  onBlur={handleBlur}
-                  error={errors.travelers}
-                  required
-                />
+                  <Input
+                    name="travelers"
+                    type="number"
+                    min="1"
+                    max="20"
+                    label="Number of travelers"
+                    icon={FaUsers}
+                    value={values.travelers}
+                    onChange={handleChange}
+                    onBlur={handleBlur}
+                    error={errors.travelers}
+                    required
+                  />
 
-                <Input
-                  name="startDate"
-                  type="date"
-                  label="Start date"
-                  icon={FaCalendarAlt}
-                  value={values.startDate}
-                  onChange={handleChange}
-                  onBlur={handleBlur}
-                  error={errors.startDate}
-                  min={new Date().toISOString().split("T")[0]}
-                  required
-                />
+                  <Input
+                    name="startDate"
+                    type="date"
+                    label="Start date"
+                    icon={FaCalendarAlt}
+                    value={values.startDate}
+                    onChange={handleChange}
+                    onBlur={handleBlur}
+                    error={errors.startDate}
+                    min={new Date().toISOString().split("T")[0]}
+                    required
+                  />
 
-                <Input
-                  name="endDate"
-                  type="date"
-                  label="End date"
-                  icon={FaCalendarAlt}
-                  value={values.endDate}
-                  onChange={handleChange}
-                  onBlur={handleBlur}
-                  error={errors.endDate}
-                  min={values.startDate}
-                  required
-                />
-              </div>
+                  <Input
+                    name="endDate"
+                    type="date"
+                    label="End date"
+                    icon={FaCalendarAlt}
+                    value={values.endDate}
+                    onChange={handleChange}
+                    onBlur={handleBlur}
+                    error={errors.endDate}
+                    min={values.startDate}
+                    required
+                  />
+                </div>
 
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Budget per person (INR)
-                </label>
-                <select
-                  name="budget"
-                  value={values.budget}
-                  onChange={handleChange}
-                  onBlur={handleBlur}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                  required
-                >
-                  <option value="">Select your budget</option>
-                  <option value="budget">Under ₹80,000 (Budget)</option>
-                  <option value="mid-range">
-                    ₹80,000 - ₹240,000 (Mid-range)
-                  </option>
-                  <option value="luxury">₹240,000+ (Luxury)</option>
-                </select>
-                {errors.budget && (
-                  <p className="mt-1 text-sm text-red-600">{errors.budget}</p>
-                )}
-              </div>
-            </motion.div>
-          )}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                    Budget per person (INR)
+                  </label>
+                  <select
+                    name="budget"
+                    value={values.budget}
+                    onChange={handleChange}
+                    onBlur={handleBlur}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                    required
+                  >
+                    <option value="">Select your budget</option>
+                    <option value="budget">Under ₹80,000 (Budget)</option>
+                    <option value="mid-range">
+                      ₹80,000 - ₹240,000 (Mid-range)
+                    </option>
+                    <option value="luxury">₹240,000+ (Luxury)</option>
+                  </select>
+                  {errors.budget && (
+                    <p className="mt-1 text-sm text-red-600">{errors.budget}</p>
+                  )}
+                </div>
+              </motion.div>
+            )}
 
-          {/* Step 2: Travel Preferences */}
-          {currentStep === 2 && (
-            <motion.div
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              className="space-y-4 md:space-y-8"
-            >
-              {/* Interests */}
-              <div>
-                <h3 className="text-lg md:text-xl font-bold text-gray-900 dark:text-white mb-3 md:mb-5">
-                  What are your interests?
-                </h3>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 md:gap-3">
-                  {interestOptions.map((interest) => (
-                    <motion.button
-                      key={interest.id}
-                      type="button"
-                      onClick={() => handleInterestChange(interest.id)}
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.95 }}
-                      className={`p-3 md:p-4 rounded-xl border-2 transition-all duration-300 text-center min-h-[44px] ${
-                        values.interests?.includes(interest.id)
+            {/* Step 2: Travel Preferences */}
+            {currentStep === 2 && (
+              <motion.div
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                className="space-y-4 md:space-y-8"
+              >
+                {/* Interests */}
+                <div>
+                  <h3 className="text-lg md:text-xl font-bold text-gray-900 dark:text-white mb-3 md:mb-5">
+                    What are your interests?
+                  </h3>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2 md:gap-3">
+                    {interestOptions.map((interest) => (
+                      <motion.button
+                        key={interest.id}
+                        type="button"
+                        onClick={() => handleInterestChange(interest.id)}
+                        whileHover={{ scale: 1.02 }}
+                        whileTap={{ scale: 0.95 }}
+                        className={`p-3 md:p-4 rounded-xl border-2 transition-all duration-300 text-center min-h-[44px] ${values.interests?.includes(interest.id)
                           ? "border-transparent bg-gradient-to-br from-blue-500 to-purple-500 text-white shadow-lg"
                           : "border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:border-blue-400 dark:hover:border-blue-500 hover:shadow-md"
-                      }`}
-                    >
-                      <interest.icon
-                        className={`h-5 w-5 md:h-7 md:w-7 mx-auto mb-1 md:mb-2 ${
-                          values.interests?.includes(interest.id)
+                          }`}
+                      >
+                        <interest.icon
+                          className={`h-5 w-5 md:h-7 md:w-7 mx-auto mb-1 md:mb-2 ${values.interests?.includes(interest.id)
                             ? "text-white"
                             : "text-gray-400"
-                        }`}
-                      />
-                      <span className="text-[10px] md:text-xs font-semibold">
-                        {interest.label}
-                      </span>
-                    </motion.button>
-                  ))}
+                            }`}
+                        />
+                        <span className="text-[10px] md:text-xs font-semibold">
+                          {interest.label}
+                        </span>
+                      </motion.button>
+                    ))}
+                  </div>
                 </div>
-              </div>
 
-              {/* Travel Style */}
-              <div>
-                <h3 className="text-lg md:text-xl font-bold text-gray-900 dark:text-white mb-3 md:mb-5">
-                  Travel Style
-                </h3>
-                <div className="grid grid-cols-2 gap-3 md:gap-4">
-                  {travelStyles.map((style) => (
-                    <motion.button
-                      key={style.id}
-                      type="button"
-                      onClick={() =>
-                        setValues((prev) => ({
-                          ...prev,
-                          travelStyle: style.id,
-                        }))
-                      }
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.98 }}
-                      className={`p-2 md:p-5 rounded-xl border-2 transition-all duration-300 text-left min-h-[44px] ${
-                        values.travelStyle === style.id
+                {/* Travel Style */}
+                <div>
+                  <h3 className="text-lg md:text-xl font-bold text-gray-900 dark:text-white mb-3 md:mb-5">
+                    Travel Style
+                  </h3>
+                  <div className="grid grid-cols-2 gap-3 md:gap-4">
+                    {travelStyles.map((style) => (
+                      <motion.button
+                        key={style.id}
+                        type="button"
+                        onClick={() =>
+                          setValues((prev) => ({
+                            ...prev,
+                            travelStyle: style.id,
+                          }))
+                        }
+                        whileHover={{ scale: 1.02 }}
+                        whileTap={{ scale: 0.98 }}
+                        className={`p-2 md:p-5 rounded-xl border-2 transition-all duration-300 text-left min-h-[44px] ${values.travelStyle === style.id
                           ? "border-transparent bg-gradient-to-br from-blue-500 to-purple-500 text-white shadow-lg"
                           : "border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:border-blue-400 dark:hover:border-blue-500 hover:shadow-md"
-                      }`}
-                    >
-                      <h4
-                        className={`font-bold text-base md:text-lg mb-0.5 md:mb-1 ${
-                          values.travelStyle === style.id
+                          }`}
+                      >
+                        <h4
+                          className={`font-bold text-base md:text-lg mb-0.5 md:mb-1 ${values.travelStyle === style.id
                             ? "text-white"
                             : "text-gray-900 dark:text-white"
-                        }`}
-                      >
-                        {style.label}
-                      </h4>
-                      <p
-                        className={`text-xs md:text-sm ${
-                          values.travelStyle === style.id
+                            }`}
+                        >
+                          {style.label}
+                        </h4>
+                        <p
+                          className={`text-xs md:text-sm ${values.travelStyle === style.id
                             ? "text-blue-100"
                             : "text-gray-500 dark:text-gray-400"
-                        }`}
-                      >
-                        {style.description}
-                      </p>
-                    </motion.button>
-                  ))}
+                            }`}
+                        >
+                          {style.description}
+                        </p>
+                      </motion.button>
+                    ))}
+                  </div>
                 </div>
-              </div>
 
-              {/* Accommodation & Transportation */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6">
+                {/* Accommodation & Transportation */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                      Accommodation Type
+                    </label>
+                    <select
+                      name="accommodationType"
+                      value={values.accommodationType}
+                      onChange={handleChange}
+                      className="w-full px-3 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white min-h-[44px]"
+                    >
+                      <option value="">Any preference</option>
+                      {accommodationTypes.map((type) => (
+                        <option key={type.id} value={type.id}>
+                          {type.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                      Transportation
+                    </label>
+                    <select
+                      name="transportation"
+                      value={values.transportation}
+                      onChange={handleChange}
+                      className="w-full px-3 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white min-h-[44px]"
+                    >
+                      <option value="">Any preference</option>
+                      {transportationOptions.map((transport) => (
+                        <option key={transport.id} value={transport.id}>
+                          {transport.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Special Requests */}
                 <div>
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                    Accommodation Type
+                    Special Requests (Optional)
                   </label>
-                  <select
-                    name="accommodationType"
-                    value={values.accommodationType}
+                  <textarea
+                    name="specialRequests"
+                    value={values.specialRequests}
                     onChange={handleChange}
-                    className="w-full px-3 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white min-h-[44px]"
-                  >
-                    <option value="">Any preference</option>
-                    {accommodationTypes.map((type) => (
-                      <option key={type.id} value={type.id}>
-                        {type.label}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder="Any special requirements, accessibility needs, or specific preferences..."
+                    rows={4}
+                    className="w-full px-3 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                  />
                 </div>
+              </motion.div>
+            )}
 
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                    Transportation
-                  </label>
-                  <select
-                    name="transportation"
-                    value={values.transportation}
-                    onChange={handleChange}
-                    className="w-full px-3 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white min-h-[44px]"
+            {/* Step 3: Generate Itinerary */}
+            {currentStep === 3 && (
+              <motion.div
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                className="text-center space-y-6 md:space-y-8"
+              >
+                <div className="bg-gradient-to-br from-blue-50 via-purple-50 to-pink-50 dark:from-blue-900/20 dark:via-purple-900/20 dark:to-pink-900/20 p-3 md:p-8 rounded-2xl border border-gray-200/50 dark:border-gray-700/50">
+                  <motion.div
+                    animate={{ rotate: [0, 360] }}
+                    transition={{
+                      duration: 20,
+                      repeat: Infinity,
+                      ease: "linear",
+                    }}
+                    className="inline-block"
                   >
-                    <option value="">Any preference</option>
-                    {transportationOptions.map((transport) => (
-                      <option key={transport.id} value={transport.id}>
-                        {transport.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+                    <div className="p-3 md:p-5 bg-gradient-to-br from-blue-500 to-purple-500 rounded-2xl shadow-xl">
+                      <FaRocket className="h-8 w-8 md:h-12 md:w-12 text-white" />
+                    </div>
+                  </motion.div>
+                  <h3 className="text-lg md:text-2xl font-bold text-gray-900 dark:text-white mb-3 md:mb-4">
+                    Ready to Create Your Perfect Itinerary?
+                  </h3>
+                  <p className="text-xs md:text-base text-gray-600 dark:text-gray-400 max-w-2xl mx-auto mb-4 md:mb-6">
+                    Our AI will analyze your preferences and create a personalized
+                    itinerary with activities, restaurants, and accommodations
+                    tailored just for you.
+                  </p>
 
-              {/* Special Requests */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Special Requests (Optional)
-                </label>
-                <textarea
-                  name="specialRequests"
-                  value={values.specialRequests}
-                  onChange={handleChange}
-                  placeholder="Any special requirements, accessibility needs, or specific preferences..."
-                  rows={4}
-                  className="w-full px-3 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                />
-              </div>
-            </motion.div>
-          )}
-
-          {/* Step 3: Generate Itinerary */}
-          {currentStep === 3 && (
-            <motion.div
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              className="text-center space-y-6 md:space-y-8"
-            >
-              <div className="bg-gradient-to-br from-blue-50 via-purple-50 to-pink-50 dark:from-blue-900/20 dark:via-purple-900/20 dark:to-pink-900/20 p-3 md:p-8 rounded-2xl border border-gray-200/50 dark:border-gray-700/50">
-                <motion.div
-                  animate={{ rotate: [0, 360] }}
-                  transition={{
-                    duration: 20,
-                    repeat: Infinity,
-                    ease: "linear",
-                  }}
-                  className="inline-block"
-                >
-                  <div className="p-3 md:p-5 bg-gradient-to-br from-blue-500 to-purple-500 rounded-2xl shadow-xl">
-                    <FaRocket className="h-8 w-8 md:h-12 md:w-12 text-white" />
-                  </div>
-                </motion.div>
-                <h3 className="text-lg md:text-2xl font-bold text-gray-900 dark:text-white mb-3 md:mb-4">
-                  Ready to Create Your Perfect Itinerary?
-                </h3>
-                <p className="text-xs md:text-base text-gray-600 dark:text-gray-400 max-w-2xl mx-auto mb-4 md:mb-6">
-                  Our AI will analyze your preferences and create a personalized
-                  itinerary with activities, restaurants, and accommodations
-                  tailored just for you.
-                </p>
-
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 mb-6 md:mb-8">
-                  <div className="text-center">
-                    <FaMapMarkedAlt className="h-5 w-5 md:h-6 md:w-6 mx-auto text-blue-600 mb-1 md:mb-2" />
-                    <p className="text-xs md:text-sm font-medium">{values.destination}</p>
-                  </div>
-                  <div className="text-center">
-                    <FaCalendarAlt className="h-5 w-5 md:h-6 md:w-6 mx-auto text-blue-600 mb-1 md:mb-2" />
-                    <p className="text-xs md:text-sm font-medium">
-                      {values.startDate && values.endDate
-                        ? `${Math.ceil(
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 mb-6 md:mb-8">
+                    <div className="text-center">
+                      <FaMapMarkedAlt className="h-5 w-5 md:h-6 md:w-6 mx-auto text-blue-600 mb-1 md:mb-2" />
+                      <p className="text-xs md:text-sm font-medium">{values.destination}</p>
+                    </div>
+                    <div className="text-center">
+                      <FaCalendarAlt className="h-5 w-5 md:h-6 md:w-6 mx-auto text-blue-600 mb-1 md:mb-2" />
+                      <p className="text-xs md:text-sm font-medium">
+                        {values.startDate && values.endDate
+                          ? `${Math.ceil(
                             (new Date(values.endDate) -
                               new Date(values.startDate)) /
-                              (1000 * 60 * 60 * 24)
+                            (1000 * 60 * 60 * 24)
                           )} days`
-                        : "Duration"}
-                    </p>
+                          : "Duration"}
+                      </p>
+                    </div>
+                    <div className="text-center">
+                      <FaUsers className="h-5 w-5 md:h-6 md:w-6 mx-auto text-blue-600 mb-1 md:mb-2" />
+                      <p className="text-xs md:text-sm font-medium">
+                        {values.travelers} travelers
+                      </p>
+                    </div>
+                    <div className="text-center">
+                      <FaDollarSign className="h-5 w-5 md:h-6 md:w-6 mx-auto text-blue-600 mb-1 md:mb-2" />
+                      <p className="text-xs md:text-sm font-medium capitalize">
+                        {values.budget}
+                      </p>
+                    </div>
                   </div>
-                  <div className="text-center">
-                    <FaUsers className="h-5 w-5 md:h-6 md:w-6 mx-auto text-blue-600 mb-1 md:mb-2" />
-                    <p className="text-xs md:text-sm font-medium">
-                      {values.travelers} travelers
+
+                  <motion.div
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.95 }}
+                    className="inline-block w-full md:w-auto"
+                  >
+                    <Button
+                      onClick={handleGenerateItinerary}
+                      disabled={isGenerating || !isValid}
+                      loading={isGenerating}
+                      size="lg"
+                      className="w-full md:w-auto bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600 hover:from-blue-700 hover:via-purple-700 hover:to-pink-700 text-white font-bold text-base md:text-lg px-4 py-3 md:px-8 md:py-4 rounded-xl shadow-xl hover:shadow-2xl transition-all min-h-[56px]"
+                      icon={isGenerating ? FaSpinner : FaMagic}
+                    >
+                      {isGenerating
+                        ? "AI is crafting..."
+                        : "Generate AI Itinerary"}
+                    </Button>
+                  </motion.div>
+
+                  {isGenerating && (
+                    <div className="mt-4 text-center">
+                      <div className="flex items-center justify-center space-x-2 text-blue-600">
+                        <FaSpinner className="animate-spin" />
+                        <p className="text-xs md:text-sm">
+                          Please wait... AI is analyzing...
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {!isGenerating && (
+                    <p className="mt-3 text-xs md:text-sm text-gray-500">
+                      This will use 1 AI request from your monthly balance
                     </p>
-                  </div>
-                  <div className="text-center">
-                    <FaDollarSign className="h-5 w-5 md:h-6 md:w-6 mx-auto text-blue-600 mb-1 md:mb-2" />
-                    <p className="text-xs md:text-sm font-medium capitalize">
-                      {values.budget}
-                    </p>
-                  </div>
+                  )}
                 </div>
+              </motion.div>
+            )}
+
+
+            {/* Navigation Buttons */}
+            {currentStep < 4 && (
+              <div className="flex justify-between mt-4 md:mt-8 gap-3 md:gap-4">
+                <motion.div
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.95 }}
+                  className="flex-1"
+                >
+                  <Button
+                    variant="outline"
+                    onClick={prevStep}
+                    disabled={currentStep === 1}
+                    className="w-full px-3 md:px-6 py-2.5 md:py-3 rounded-xl border-2 border-gray-300 dark:border-gray-600 hover:border-blue-500 dark:hover:border-blue-400 font-semibold text-sm md:text-base min-h-[44px] flex items-center justify-center"
+                  >
+                    <FaArrowLeft className="mr-2 shrink-0" />
+                    Previous
+                  </Button>
+                </motion.div>
 
                 <motion.div
                   whileHover={{ scale: 1.02 }}
                   whileTap={{ scale: 0.95 }}
-                  className="inline-block w-full md:w-auto"
+                  className="flex-1"
                 >
                   <Button
-                    onClick={handleGenerateItinerary}
-                    disabled={isGenerating || !isValid}
-                    loading={isGenerating}
-                    size="lg"
-                    className="w-full md:w-auto bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600 hover:from-blue-700 hover:via-purple-700 hover:to-pink-700 text-white font-bold text-base md:text-lg px-4 py-3 md:px-8 md:py-4 rounded-xl shadow-xl hover:shadow-2xl transition-all min-h-[56px]"
-                    icon={isGenerating ? FaSpinner : FaMagic}
+                    onClick={currentStep === 3 ? handleSaveDraft : nextStep}
+                    disabled={
+                      (currentStep === 1 && !values.destination) ||
+                      (currentStep === 3 && (isGenerating || isSavingDraft))
+                    }
+                    loading={currentStep === 3 && isSavingDraft}
+                    className="w-full px-3 md:px-6 py-2.5 md:py-3 rounded-xl bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600 hover:from-blue-700 hover:via-purple-700 hover:to-pink-700 text-white font-bold shadow-lg text-sm md:text-base min-h-[44px] flex items-center justify-center"
                   >
-                    {isGenerating
-                      ? "AI is crafting..."
-                      : "Generate AI Itinerary"}
+                    <span className="truncate">
+                      {currentStep === 3 ? (
+                        <>
+                          <span className="md:hidden">Save Draft</span>
+                          <span className="hidden md:inline">Save as Draft</span>
+                        </>
+                      ) : (
+                        "Next"
+                      )}
+                    </span>
+                    {currentStep === 3 ? (
+                      <FaSave className="ml-2 shrink-0" />
+                    ) : (
+                      <FaArrowRight className="ml-2 shrink-0" />
+                    )}
                   </Button>
                 </motion.div>
-
-                {isGenerating && (
-                  <div className="mt-4 text-center">
-                    <div className="flex items-center justify-center space-x-2 text-blue-600">
-                      <FaSpinner className="animate-spin" />
-                      <p className="text-xs md:text-sm">
-                        Please wait... AI is analyzing...
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                {!isGenerating && (
-                  <p className="mt-3 text-xs md:text-sm text-gray-500">
-                    This will use 1 AI request from your monthly balance
-                  </p>
-                )}
               </div>
-            </motion.div>
-          )}
-
-
-          {/* Navigation Buttons */}
-          {currentStep < 4 && (
-            <div className="flex justify-between mt-4 md:mt-8 gap-3 md:gap-4">
-              <motion.div
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.95 }}
-                className="flex-1"
-              >
-                <Button
-                  variant="outline"
-                  onClick={prevStep}
-                  disabled={currentStep === 1}
-                  className="w-full px-3 md:px-6 py-2.5 md:py-3 rounded-xl border-2 border-gray-300 dark:border-gray-600 hover:border-blue-500 dark:hover:border-blue-400 font-semibold text-sm md:text-base min-h-[44px] flex items-center justify-center"
-                >
-                  <FaArrowLeft className="mr-2 shrink-0" />
-                  Previous
-                </Button>
-              </motion.div>
-
-              <motion.div
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.95 }}
-                className="flex-1"
-              >
-                <Button
-                  onClick={currentStep === 3 ? handleSaveDraft : nextStep}
-                  disabled={
-                    (currentStep === 1 && !values.destination) ||
-                    (currentStep === 3 && (isGenerating || isSavingDraft))
-                  }
-                  loading={currentStep === 3 && isSavingDraft}
-                  className="w-full px-3 md:px-6 py-2.5 md:py-3 rounded-xl bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600 hover:from-blue-700 hover:via-purple-700 hover:to-pink-700 text-white font-bold shadow-lg text-sm md:text-base min-h-[44px] flex items-center justify-center"
-                >
-                  <span className="truncate">
-                    {currentStep === 3 ? (
-                      <>
-                        <span className="md:hidden">Save Draft</span>
-                        <span className="hidden md:inline">Save as Draft</span>
-                      </>
-                    ) : (
-                      "Next"
-                    )}
-                  </span>
-                  {currentStep === 3 ? (
-                    <FaSave className="ml-2 shrink-0" />
-                  ) : (
-                    <FaArrowRight className="ml-2 shrink-0" />
-                  )}
-                </Button>
-              </motion.div>
-            </div>
-          )}
+            )}
           </Card>
         )}
 
