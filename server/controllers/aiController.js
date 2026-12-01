@@ -12,12 +12,15 @@ const genAI = new GoogleGenAI({
 const MODEL = "gemini-3.5-flash-lite";
 
 // Reusable helper for Gemini requests
+// Reusable helper for Gemini requests
 const generateAIText = async (prompt, maxOutputTokens = 8192) => {
   const result = await genAI.models.generateContent({
     model: MODEL,
     contents: prompt,
     config: {
       maxOutputTokens,
+      responseMimeType: "application/json",
+      temperature: 0.2,
     },
   });
 
@@ -25,6 +28,13 @@ const generateAIText = async (prompt, maxOutputTokens = 8192) => {
 
   if (!text.trim()) {
     throw new Error("Gemini returned an empty response");
+  }
+
+  // Detect incomplete responses caused by output token limits
+  const finishReason = result.candidates?.[0]?.finishReason;
+
+  if (finishReason === "MAX_TOKENS") {
+    throw new Error("Gemini response was truncated due to token limit");
   }
 
   return text
@@ -151,15 +161,30 @@ Requirements:
     const generatedText = await generateAIText(prompt);
     let itineraryData;
 
-    try {
-      itineraryData = JSON.parse(generatedText);
-    } catch (parseError) {
-      console.error("Failed to parse AI itinerary response:", parseError);
-      return res.status(502).json({
-        success: false,
-        message: "AI returned an invalid itinerary. Please try again.",
-      });
-    }
+   try {
+  itineraryData = JSON.parse(generatedText);
+} catch (parseError) {
+  console.error("Failed to parse AI itinerary response:", parseError);
+
+  // Log only the problematic section for debugging
+  const errorPosition = parseError.message.match(/position (\d+)/);
+  const position = errorPosition ? Number(errorPosition[1]) : 0;
+
+  console.error(
+    "Problematic AI response section:",
+    generatedText.substring(
+      Math.max(0, position - 200),
+      Math.min(generatedText.length, position + 200)
+    )
+  );
+
+  console.error("AI response length:", generatedText.length);
+
+  return res.status(502).json({
+    success: false,
+    message: "AI returned an invalid itinerary. Please try again.",
+  });
+}
 
     if (
       !itineraryData ||
@@ -249,7 +274,9 @@ Please provide an optimized version that:
 5. Keeps the same JSON structure.
 6. Includes an "optimizationNotes" array explaining key changes.
 
-Return ONLY valid JSON, without Markdown fences or commentary.`;
+Return ONLY valid JSON, without Markdown fences or commentary.`
+
+;
 
     const optimizedText = await generateAIText(prompt);
     let optimizedData;
